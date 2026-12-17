@@ -28,6 +28,17 @@ pnpm dev
 3. Enable **Developer mode**.
 4. Click **Load unpacked** and select the `dist/` folder.
 
+## Keyboard Shortcuts
+
+- `Alt+Shift+S` — Open the Session Switcher popup.
+- `Alt+Shift+N` — Cycle to the next saved profile for the active tab's domain group (auto-saves the current active profile before switching).
+
+Shortcuts can be customized at `brave://extensions/shortcuts` or `chrome://extensions/shortcuts`.
+
+## Encrypted Backup
+
+Open the **Cadangan** drawer in the popup (available on any tab, including internal browser pages) to export or import all domain groups and profiles as an `AES-256-GCM` (`PBKDF2-SHA256`, 600,000 iterations) encrypted JSON file.
+
 ## Verification Commands
 
 ```bash

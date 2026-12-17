@@ -13,16 +13,79 @@
           <h1 id="domain-title" class="domain-title"></h1>
           <span id="domain-extra" class="domain-extra" hidden></span>
         </div>
-        <button
-          id="btn-toggle-group"
-          type="button"
-          class="btn-quiet"
-          aria-expanded="false"
-          aria-controls="group-drawer"
-        >
-          Grup
-        </button>
+        <div class="header-actions">
+          <button
+            id="btn-toggle-group"
+            type="button"
+            class="btn-quiet"
+            aria-expanded="false"
+            aria-controls="group-drawer"
+          >
+            Grup
+          </button>
+          <button
+            id="btn-toggle-backup"
+            type="button"
+            class="btn-quiet"
+            aria-expanded="false"
+            aria-controls="backup-drawer"
+          >
+            Cadangan
+          </button>
+        </div>
       </header>
+
+      <section id="backup-drawer" class="drawer" hidden aria-label="Cadangan terenkripsi">
+        <form id="form-export-backup" class="backup-section" novalidate>
+          <p class="backup-heading">Ekspor terenkripsi (AES-256-GCM)</p>
+          <div class="inline-form">
+            <label for="input-export-pass" class="sr-only">Passphrase ekspor</label>
+            <input
+              id="input-export-pass"
+              name="passphrase"
+              type="password"
+              class="field"
+              minlength="8"
+              placeholder="Passphrase min. 8 karakter"
+              autocomplete="new-password"
+            />
+            <button type="submit" class="btn-secondary">Ekspor</button>
+          </div>
+        </form>
+
+        <form id="form-import-backup" class="backup-section backup-divider" novalidate>
+          <p class="backup-heading">Impor cadangan</p>
+          <div class="field-group">
+            <label for="input-import-file" class="sr-only">File cadangan JSON</label>
+            <input
+              id="input-import-file"
+              name="file"
+              type="file"
+              accept=".json,application/json"
+              class="field field-file"
+            />
+          </div>
+          <div class="inline-form">
+            <label for="input-import-pass" class="sr-only">Passphrase impor</label>
+            <input
+              id="input-import-pass"
+              name="passphrase"
+              type="password"
+              class="field"
+              placeholder="Passphrase file cadangan"
+              autocomplete="current-password"
+            />
+            <label for="select-import-mode" class="sr-only">Mode impor</label>
+            <select id="select-import-mode" name="mode" class="field field-compact">
+              <option value="merge">Gabungkan</option>
+              <option value="replace">Ganti semua</option>
+            </select>
+          </div>
+          <div class="save-actions">
+            <button type="submit" class="btn-secondary">Impor cadangan</button>
+          </div>
+        </form>
+      </section>
 
       <section id="group-drawer" class="drawer" hidden aria-label="Pengaturan grup domain">
         <p class="drawer-help">

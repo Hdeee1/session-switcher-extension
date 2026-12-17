@@ -77,6 +77,25 @@ export type PopupState =
       readonly profiles: readonly ProfileSummary[];
     };
 
+export type ImportMode = 'merge' | 'replace';
+
+export interface EncryptedBackupEnvelope {
+  readonly version: 1;
+  readonly kdf: 'PBKDF2-SHA256';
+  readonly iterations: number;
+  readonly cipher: 'AES-256-GCM';
+  readonly salt: string;
+  readonly iv: string;
+  readonly ciphertext: string;
+  readonly exportedAt: number;
+}
+
+export interface ImportResult {
+  readonly mode: ImportMode;
+  readonly groupCount: number;
+  readonly profileCount: number;
+}
+
 export type RuntimeRequest =
   | { readonly type: 'GET_POPUP_STATE' }
   | {
@@ -107,6 +126,16 @@ export type RuntimeRequest =
   | {
       readonly type: 'DELETE_PROFILE';
       readonly profileId: string;
+    }
+  | {
+      readonly type: 'EXPORT_BACKUP';
+      readonly passphrase: string;
+    }
+  | {
+      readonly type: 'IMPORT_BACKUP';
+      readonly rawJson: string;
+      readonly passphrase: string;
+      readonly mode: ImportMode;
     };
 
 export interface SwitchResult {
@@ -114,6 +143,7 @@ export interface SwitchResult {
   readonly restoredCookies: number;
   readonly failedCookies: number;
   readonly reloadedTabs: number;
+  readonly autoSavedProfileLabel?: string;
 }
 
 export interface CleanResult {

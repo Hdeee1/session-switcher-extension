@@ -3,6 +3,7 @@ import { SessionSwitcherError } from './errors.js';
 import type {
   DomainGroup,
   ExtensionStorageData,
+  ImportMode,
   OriginStorageSnapshot,
   ProfileSummary,
   SessionProfile,
@@ -419,4 +420,118 @@ export function getProfilesForGroup(
       originCount: Object.keys(profile.storageByOrigin).length,
       isActive: group.activeProfileId === profile.id,
     }));
+}
+
+export function getNextProfileId(data: ExtensionStorageData, groupId: string): string | null {
+  const group = data.domainGroups[groupId];
+  if (!group) {
+    return null;
+  }
+
+  // Stable alphabetical order so auto-save updating `updatedAt` never breaks A -> B -> C -> A cycling.
+  const ordered = Object.values(data.profiles)
+    .filter((profile) => profile.groupId === groupId)
+    .sort((a, b) => {
+      const byLabel = a.label.toLowerCase().localeCompare(b.label.toLowerCase());
+      return byLabel !== 0 ? byLabel : a.id.localeCompare(b.id);
+    });
+
+  if (ordered.length === 0) {
+    return null;
+  }
+
+  if (ordered.length === 1) {
+    const only = ordered[0];
+    return only && only.id !== group.activeProfileId ? only.id : null;
+  }
+
+  const currentIndex = ordered.findIndex((profile) => profile.id === group.activeProfileId);
+  if (currentIndex === -1) {
+    return ordered[0]?.id ?? null;
+  }
+
+  const nextIndex = (currentIndex + 1) % ordered.length;
+  return ordered[nextIndex]?.id ?? null;
+}
+
+export function mergeImportedStorageData(
+  current: ExtensionStorageData,
+  imported: ExtensionStorageData,
+  mode: ImportMode,
+): ExtensionStorageData {
+  if (mode === 'replace') {
+    return {
+      domainGroups: { ...imported.domainGroups },
+      profiles: { ...imported.profiles },
+    };
+  }
+
+  const nextGroups: Record<string, DomainGroup> = { ...current.domainGroups };
+  const nextProfiles: Record<string, SessionProfile> = { ...current.profiles };
+  const groupIdRemap = new Map<string, string>();
+
+  const findGroupOwningDomain = (domain: string): DomainGroup | undefined =>
+    Object.values(nextGroups).find((group) => group.domains.includes(domain));
+
+  for (const importedGroup of Object.values(imported.domainGroups)) {
+    const existingById = nextGroups[importedGroup.id];
+    const existingByDomain = importedGroup.domains
+      .map((domain) => findGroupOwningDomain(domain))
+      .find((group): group is DomainGroup => group !== undefined);
+
+    const targetGroup = existingByDomain ?? existingById;
+
+    if (targetGroup) {
+      groupIdRemap.set(importedGroup.id, targetGroup.id);
+      const mergedDomains = [...targetGroup.domains];
+      for (const domain of importedGroup.domains) {
+        const owner = findGroupOwningDomain(domain);
+        if (!owner && !mergedDomains.includes(domain)) {
+          mergedDomains.push(domain);
+        }
+      }
+      nextGroups[targetGroup.id] = {
+        ...targetGroup,
+        domains: mergedDomains,
+      };
+    } else {
+      groupIdRemap.set(importedGroup.id, importedGroup.id);
+      nextGroups[importedGroup.id] = {
+        ...importedGroup,
+        activeProfileId: null,
+      };
+    }
+  }
+
+  for (const importedProfile of Object.values(imported.profiles)) {
+    const mappedGroupId = groupIdRemap.get(importedProfile.groupId);
+    if (!mappedGroupId || !nextGroups[mappedGroupId]) {
+      continue;
+    }
+
+    const existingProfile = nextProfiles[importedProfile.id];
+    if (existingProfile && existingProfile.groupId === mappedGroupId) {
+      nextProfiles[importedProfile.id] =
+        importedProfile.updatedAt >= existingProfile.updatedAt
+          ? { ...importedProfile, groupId: mappedGroupId }
+          : existingProfile;
+    } else if (!existingProfile) {
+      nextProfiles[importedProfile.id] = {
+        ...importedProfile,
+        groupId: mappedGroupId,
+      };
+    } else {
+      const remappedId = `${importedProfile.id}_imp`;
+      nextProfiles[remappedId] = {
+        ...importedProfile,
+        id: remappedId,
+        groupId: mappedGroupId,
+      };
+    }
+  }
+
+  return {
+    domainGroups: nextGroups,
+    profiles: nextProfiles,
+  };
 }

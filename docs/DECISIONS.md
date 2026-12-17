@@ -15,3 +15,11 @@ Context: Chromium `chrome.cookies.set` rejects host-only cookies if `domain` is 
 Decision: Persist `hostOnly`, `session`, and optional `partitionKey` on every `StoredCookie`; merge `storageByOrigin` per origin on profile overwrite; clear and inject storage across all open tabs matching the domain group during switch/clean operations; enforce single-group ownership per root domain.
 
 Consequences: Reliable cookie restoration without `chrome.cookies.set` errors and consistent multi-tab, multi-subdomain session state.
+
+## 2026-12-17 Phase 2 Reliability, Cycling & Encrypted Backup
+
+Context: Daily multi-account usage encounters server-side token rotation, frequent switching across 3+ accounts, and the need to back up unpacked local extension data across devices without adding npm dependencies or local master-password friction.
+
+Decision: Auto-save the active profile before switching only when at least one cookie is present (empty-session guard) and include `partitionKey: {}` in cookie queries; sort keyboard shortcut cycling (`Alt+Shift+N`) alphabetically by label (tie-broken by id) so `updatedAt` mutations never break cyclic rotation; encrypt/decrypt JSON backups using built-in Web Crypto API (`PBKDF2-SHA256`, 600,000 iterations, `AES-256-GCM`) with merge/replace import modes.
+
+Consequences: Rotated tokens persist seamlessly without risking empty overwrites, keyboard cycling remains deterministic across 3+ accounts, and backups are portable with zero extra dependencies.

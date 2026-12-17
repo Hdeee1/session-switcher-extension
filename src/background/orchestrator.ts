@@ -1,10 +1,15 @@
+import { decryptBackup, encryptBackup } from '../core/backup-crypto.js';
+import { ACTIVE_BADGE_COLOR, formatBadgeText } from '../core/badge.js';
 import { extractSiteContext } from '../core/domain.js';
 import { SessionSwitcherError } from '../core/errors.js';
 import {
   addDomainToGroup,
   deleteProfile,
   ensureGroupForDomain,
+  findGroupByDomain,
+  getNextProfileId,
   getProfilesForGroup,
+  mergeImportedStorageData,
   removeDomainFromGroup,
   renameProfile,
   setActiveProfile,
@@ -12,19 +17,32 @@ import {
 } from '../core/storage-model.js';
 import type {
   CleanResult,
+  DomainGroup,
+  EncryptedBackupEnvelope,
+  ExtensionStorageData,
+  ImportMode,
+  ImportResult,
   OriginStorageSnapshot,
   PopupState,
   SessionProfile,
   SwitchResult,
 } from '../core/types.js';
-import type { BrowserTabInfo, CookieGateway, StorageRepository, TabGateway } from './ports.js';
+import type {
+  BadgeGateway,
+  BrowserTabInfo,
+  CookieGateway,
+  StorageRepository,
+  TabGateway,
+} from './ports.js';
 
 export interface OrchestratorDependencies {
   readonly storage: StorageRepository;
   readonly cookies: CookieGateway;
   readonly tabs: TabGateway;
+  readonly badges?: BadgeGateway;
   readonly now?: () => number;
   readonly createId?: (prefix: string) => string;
+  readonly pbkdf2Iterations?: number;
 }
 
 function defaultCreateId(prefix: string): string {
@@ -46,15 +64,19 @@ export class SessionOrchestrator {
   private readonly storage: StorageRepository;
   private readonly cookies: CookieGateway;
   private readonly tabs: TabGateway;
+  private readonly badges: BadgeGateway | undefined;
   private readonly now: () => number;
   private readonly createId: (prefix: string) => string;
+  private readonly pbkdf2Iterations: number | undefined;
 
   constructor(deps: OrchestratorDependencies) {
     this.storage = deps.storage;
     this.cookies = deps.cookies;
     this.tabs = deps.tabs;
+    this.badges = deps.badges;
     this.now = deps.now ?? (() => Date.now());
     this.createId = deps.createId ?? defaultCreateId;
+    this.pbkdf2Iterations = deps.pbkdf2Iterations;
   }
 
   private async requireActiveTab(): Promise<BrowserTabInfo> {
@@ -63,6 +85,78 @@ export class SessionOrchestrator {
       throw new SessionSwitcherError('TAB_NOT_FOUND', 'Tab aktif tidak ditemukan.');
     }
     return activeTab;
+  }
+
+  private async captureGroupStorage(
+    group: DomainGroup,
+    activeTab: BrowserTabInfo,
+  ): Promise<Record<string, OriginStorageSnapshot>> {
+    const matchingTabs = await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId);
+    const orderedTabs = [...matchingTabs.filter((tab) => tab.id !== activeTab.id), activeTab];
+
+    const storageByOrigin: Record<string, OriginStorageSnapshot> = {};
+    for (const tab of orderedTabs) {
+      const origin = extractOriginSafely(tab.url);
+      if (!origin) {
+        continue;
+      }
+      const snapshot = await this.tabs.captureTabStorage(tab.id);
+      if (snapshot) {
+        storageByOrigin[origin] = snapshot;
+      }
+    }
+    return storageByOrigin;
+  }
+
+  private async applyBadgeForTab(
+    tabId: number,
+    url: string | undefined,
+    data: ExtensionStorageData,
+  ): Promise<void> {
+    if (!this.badges) {
+      return;
+    }
+
+    let rootDomain: string;
+    try {
+      rootDomain = extractSiteContext(url).rootDomain;
+    } catch {
+      await this.badges.clearTabBadge(tabId);
+      return;
+    }
+
+    const group = findGroupByDomain(data, rootDomain);
+    const activeProfile = group?.activeProfileId ? data.profiles[group.activeProfileId] : undefined;
+
+    if (!activeProfile) {
+      await this.badges.clearTabBadge(tabId);
+      return;
+    }
+
+    const badgeText = formatBadgeText(activeProfile.label);
+    if (!badgeText) {
+      await this.badges.clearTabBadge(tabId);
+      return;
+    }
+
+    await this.badges.setTabBadge(tabId, badgeText, ACTIVE_BADGE_COLOR);
+  }
+
+  public async syncBadgeForTab(tabId: number, url?: string): Promise<void> {
+    if (!this.badges) {
+      return;
+    }
+    const data = await this.storage.load();
+    await this.applyBadgeForTab(tabId, url, data);
+  }
+
+  public async syncAllTabBadges(dataOverride?: ExtensionStorageData): Promise<void> {
+    if (!this.badges) {
+      return;
+    }
+    const data = dataOverride ?? (await this.storage.load());
+    const allTabs = await this.tabs.listAllTabs();
+    await Promise.all(allTabs.map((tab) => this.applyBadgeForTab(tab.id, tab.url, data)));
   }
 
   public async getPopupState(): Promise<PopupState> {
@@ -79,6 +173,7 @@ export class SessionOrchestrator {
       site = extractSiteContext(activeTab.url);
     } catch (error) {
       if (error instanceof SessionSwitcherError && error.code === 'UNSUPPORTED_URL') {
+        await this.badges?.clearTabBadge(activeTab.id);
         return {
           status: 'unsupported',
           reason: error.message,
@@ -92,6 +187,8 @@ export class SessionOrchestrator {
     if (ensured.created) {
       await this.storage.save(ensured.data);
     }
+
+    await this.applyBadgeForTab(activeTab.id, activeTab.url, ensured.data);
 
     return {
       status: 'ready',
@@ -115,22 +212,7 @@ export class SessionOrchestrator {
     const group = ensured.group;
 
     const cookies = await this.cookies.getAllForDomains(group.domains, activeTab.cookieStoreId);
-
-    // Capture storage from all matching open tabs in the group; active tab wins if same origin.
-    const matchingTabs = await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId);
-    const orderedTabs = [...matchingTabs.filter((tab) => tab.id !== activeTab.id), activeTab];
-
-    const storageByOrigin: Record<string, OriginStorageSnapshot> = {};
-    for (const tab of orderedTabs) {
-      const origin = extractOriginSafely(tab.url);
-      if (!origin) {
-        continue;
-      }
-      const snapshot = await this.tabs.captureTabStorage(tab.id);
-      if (snapshot) {
-        storageByOrigin[origin] = snapshot;
-      }
-    }
+    const storageByOrigin = await this.captureGroupStorage(group, activeTab);
 
     const saved = upsertProfile(data, {
       groupId: group.id,
@@ -143,6 +225,7 @@ export class SessionOrchestrator {
     });
 
     await this.storage.save(saved.data);
+    await this.syncAllTabBadges(saved.data);
     const state = await this.getPopupState();
     return { profile: saved.profile, state };
   }
@@ -152,7 +235,7 @@ export class SessionOrchestrator {
     readonly state: PopupState;
   }> {
     const activeTab = await this.requireActiveTab();
-    const data = await this.storage.load();
+    let data = await this.storage.load();
 
     const profile = data.profiles[profileId];
     if (!profile) {
@@ -168,6 +251,30 @@ export class SessionOrchestrator {
       group.domains,
       activeTab.cookieStoreId,
     );
+
+    // Auto-save current active profile before switching to handle server-side token rotation.
+    // Empty-session guard: skip auto-save when 0 cookies are present so logged-out state never clobbers a saved profile.
+    let autoSavedProfileLabel: string | undefined;
+    const previousActive =
+      group.activeProfileId && group.activeProfileId !== profile.id
+        ? data.profiles[group.activeProfileId]
+        : undefined;
+
+    if (previousActive && currentCookies.length > 0) {
+      const currentStorage = await this.captureGroupStorage(group, activeTab);
+      const autoSaved = upsertProfile(data, {
+        groupId: group.id,
+        label: previousActive.label,
+        cookies: currentCookies,
+        storageByOrigin: currentStorage,
+        now: this.now(),
+        overwriteProfileId: previousActive.id,
+        createId: () => this.createId('prof'),
+      });
+      data = autoSaved.data;
+      autoSavedProfileLabel = previousActive.label;
+    }
+
     await this.cookies.removeCookies(currentCookies, activeTab.cookieStoreId);
 
     const setSummary = await this.cookies.setCookies(profile.cookies, activeTab.cookieStoreId);
@@ -193,17 +300,43 @@ export class SessionOrchestrator {
 
     const updatedData = setActiveProfile(data, group.id, profile.id);
     await this.storage.save(updatedData);
+    await this.syncAllTabBadges(updatedData);
 
     const state = await this.getPopupState();
-    return {
-      result: {
-        profileLabel: profile.label,
-        restoredCookies: setSummary.restored,
-        failedCookies: setSummary.failed,
-        reloadedTabs,
-      },
-      state,
+    const result: SwitchResult = {
+      profileLabel: profile.label,
+      restoredCookies: setSummary.restored,
+      failedCookies: setSummary.failed,
+      reloadedTabs,
+      ...(autoSavedProfileLabel !== undefined ? { autoSavedProfileLabel } : {}),
     };
+    return { result, state };
+  }
+
+  public async cycleNextProfile(): Promise<{
+    readonly result: SwitchResult;
+    readonly state: PopupState;
+  }> {
+    const activeTab = await this.requireActiveTab();
+    const site = extractSiteContext(activeTab.url);
+    const data = await this.storage.load();
+    const group = findGroupByDomain(data, site.rootDomain);
+    if (!group) {
+      throw new SessionSwitcherError(
+        'NO_SWITCH_TARGET',
+        'Belum ada profil tersimpan pada domain ini.',
+      );
+    }
+
+    const nextProfileId = getNextProfileId(data, group.id);
+    if (!nextProfileId) {
+      throw new SessionSwitcherError(
+        'NO_SWITCH_TARGET',
+        'Tidak ada profil lain untuk diganti pada domain ini.',
+      );
+    }
+
+    return this.switchProfile(nextProfileId);
   }
 
   public async cleanSession(): Promise<{
@@ -242,6 +375,7 @@ export class SessionOrchestrator {
 
     const updatedData = setActiveProfile(data, group.id, null);
     await this.storage.save(updatedData);
+    await this.syncAllTabBadges(updatedData);
 
     const state = await this.getPopupState();
     return {
@@ -257,6 +391,7 @@ export class SessionOrchestrator {
     const data = await this.storage.load();
     const updated = addDomainToGroup(data, groupId, domain);
     await this.storage.save(updated);
+    await this.syncAllTabBadges(updated);
     return this.getPopupState();
   }
 
@@ -264,6 +399,7 @@ export class SessionOrchestrator {
     const data = await this.storage.load();
     const updated = removeDomainFromGroup(data, groupId, domain);
     await this.storage.save(updated);
+    await this.syncAllTabBadges(updated);
     return this.getPopupState();
   }
 
@@ -271,6 +407,7 @@ export class SessionOrchestrator {
     const data = await this.storage.load();
     const updated = renameProfile(data, profileId, label);
     await this.storage.save(updated);
+    await this.syncAllTabBadges(updated);
     return this.getPopupState();
   }
 
@@ -278,6 +415,57 @@ export class SessionOrchestrator {
     const data = await this.storage.load();
     const updated = deleteProfile(data, profileId);
     await this.storage.save(updated);
+    await this.syncAllTabBadges(updated);
     return this.getPopupState();
+  }
+
+  public async exportBackup(passphrase: string): Promise<{
+    readonly envelope: EncryptedBackupEnvelope;
+    readonly filename: string;
+  }> {
+    const data = await this.storage.load();
+    const timestamp = this.now();
+    const envelope = await encryptBackup(data, passphrase, {
+      now: timestamp,
+      ...(this.pbkdf2Iterations !== undefined ? { iterations: this.pbkdf2Iterations } : {}),
+    });
+    const dateStamp = new Date(timestamp).toISOString().slice(0, 10);
+    return {
+      envelope,
+      filename: `session-switcher-backup-${dateStamp}.json`,
+    };
+  }
+
+  public async importBackup(
+    rawJson: string,
+    passphrase: string,
+    mode: ImportMode,
+  ): Promise<{ readonly result: ImportResult; readonly state: PopupState }> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson) as unknown;
+    } catch (error) {
+      throw new SessionSwitcherError(
+        'INVALID_BACKUP_FORMAT',
+        'File cadangan bukan JSON yang valid.',
+        { cause: error },
+      );
+    }
+
+    const decrypted = await decryptBackup(parsed, passphrase);
+    const current = await this.storage.load();
+    const merged = mergeImportedStorageData(current, decrypted, mode);
+    await this.storage.save(merged);
+    await this.syncAllTabBadges(merged);
+
+    const state = await this.getPopupState();
+    return {
+      result: {
+        mode,
+        groupCount: Object.keys(merged.domainGroups).length,
+        profileCount: Object.keys(merged.profiles).length,
+      },
+      state,
+    };
   }
 }

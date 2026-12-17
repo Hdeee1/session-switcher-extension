@@ -1,5 +1,8 @@
 import type {
   CleanResult,
+  EncryptedBackupEnvelope,
+  ImportMode,
+  ImportResult,
   PopupState,
   ProfileSummary,
   RuntimeRequest,
@@ -12,6 +15,7 @@ interface UiState {
   popupState: PopupState | null;
   isBusy: boolean;
   isGroupOpen: boolean;
+  isBackupOpen: boolean;
   isSaveOpen: boolean;
   renamingProfileId: string | null;
   confirmDeleteProfileId: string | null;
@@ -22,6 +26,7 @@ const ui: UiState = {
   popupState: null,
   isBusy: false,
   isGroupOpen: false,
+  isBackupOpen: false,
   isSaveOpen: false,
   renamingProfileId: null,
   confirmDeleteProfileId: null,
@@ -42,7 +47,15 @@ const els = {
   domainTitle: requireElement('domain-title', HTMLHeadingElement),
   domainExtra: requireElement('domain-extra', HTMLSpanElement),
   btnToggleGroup: requireElement('btn-toggle-group', HTMLButtonElement),
+  btnToggleBackup: requireElement('btn-toggle-backup', HTMLButtonElement),
   groupDrawer: requireElement('group-drawer', HTMLElement),
+  backupDrawer: requireElement('backup-drawer', HTMLElement),
+  formExportBackup: requireElement('form-export-backup', HTMLFormElement),
+  inputExportPass: requireElement('input-export-pass', HTMLInputElement),
+  formImportBackup: requireElement('form-import-backup', HTMLFormElement),
+  inputImportFile: requireElement('input-import-file', HTMLInputElement),
+  inputImportPass: requireElement('input-import-pass', HTMLInputElement),
+  selectImportMode: requireElement('select-import-mode', HTMLSelectElement),
   groupDomainList: requireElement('group-domain-list', HTMLUListElement),
   formAddDomain: requireElement('form-add-domain', HTMLFormElement),
   inputDomain: requireElement('input-domain', HTMLInputElement),
@@ -161,11 +174,14 @@ function renderProfileRow(profile: ProfileSummary): HTMLLIElement {
       ui.popupState = payload.state;
       ui.renamingProfileId = null;
       ui.confirmDeleteProfileId = null;
+      const autoSaveSuffix = payload.result.autoSavedProfileLabel
+        ? ` (${payload.result.autoSavedProfileLabel} diperbarui otomatis)`
+        : '';
       const warnSuffix =
         payload.result.failedCookies > 0
-          ? ` (${String(payload.result.failedCookies)} cookie gagal dipulihkan)`
+          ? ` — ${String(payload.result.failedCookies)} cookie gagal dipulihkan`
           : '';
-      setBanner('ok', `Beralih ke ${payload.result.profileLabel}.${warnSuffix}`);
+      setBanner('ok', `Beralih ke ${payload.result.profileLabel}${autoSaveSuffix}.${warnSuffix}`);
     });
   });
   top.appendChild(switchBtn);
@@ -332,6 +348,7 @@ function render(): void {
   els.btnOpenSave.disabled = ui.isBusy;
   els.btnCleanSession.disabled = ui.isBusy;
   els.btnToggleGroup.disabled = ui.isBusy;
+  els.btnToggleBackup.disabled = ui.isBusy;
   els.btnCancelSave.disabled = ui.isBusy;
 
   if (ui.banner) {
@@ -351,27 +368,33 @@ function render(): void {
     els.profileList.hidden = true;
     els.header.hidden = true;
     els.groupDrawer.hidden = true;
+    els.backupDrawer.hidden = true;
     els.savePanel.hidden = true;
     els.footer.hidden = true;
     return;
   }
 
   els.stateLoading.hidden = true;
+  els.header.hidden = false;
+  els.btnToggleBackup.setAttribute('aria-expanded', String(ui.isBackupOpen));
+  els.backupDrawer.hidden = !ui.isBackupOpen;
 
   if (state.status === 'unsupported') {
+    els.domainTitle.textContent = 'Session Switcher';
+    els.domainExtra.hidden = true;
+    els.btnToggleGroup.hidden = true;
+    els.groupDrawer.hidden = true;
     els.stateUnsupported.hidden = false;
     els.unsupportedReason.textContent = state.reason;
     els.stateEmpty.hidden = true;
     els.profileList.hidden = true;
-    els.header.hidden = true;
-    els.groupDrawer.hidden = true;
     els.savePanel.hidden = true;
     els.footer.hidden = true;
     return;
   }
 
+  els.btnToggleGroup.hidden = false;
   els.stateUnsupported.hidden = true;
-  els.header.hidden = false;
   els.footer.hidden = false;
 
   els.domainTitle.textContent = state.group.name;
@@ -406,10 +429,85 @@ function render(): void {
 
 els.btnToggleGroup.addEventListener('click', () => {
   ui.isGroupOpen = !ui.isGroupOpen;
+  if (ui.isGroupOpen) {
+    ui.isBackupOpen = false;
+  }
   render();
   if (ui.isGroupOpen) {
     els.inputDomain.focus();
   }
+});
+
+els.btnToggleBackup.addEventListener('click', () => {
+  ui.isBackupOpen = !ui.isBackupOpen;
+  if (ui.isBackupOpen) {
+    ui.isGroupOpen = false;
+  }
+  render();
+  if (ui.isBackupOpen) {
+    els.inputExportPass.focus();
+  }
+});
+
+function downloadJsonFile(filename: string, payload: unknown): void {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+els.formExportBackup.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const passphrase = els.inputExportPass.value;
+  void runAction(async () => {
+    const payload = await sendRequest<{
+      readonly envelope: EncryptedBackupEnvelope;
+      readonly filename: string;
+    }>({
+      type: 'EXPORT_BACKUP',
+      passphrase,
+    });
+    downloadJsonFile(payload.filename, payload.envelope);
+    els.inputExportPass.value = '';
+    setBanner('ok', `Cadangan terenkripsi diunduh (${payload.filename}).`);
+  });
+});
+
+els.formImportBackup.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const file = els.inputImportFile.files?.[0];
+  if (!file) {
+    setBanner('error', 'Pilih file cadangan .json terlebih dahulu.');
+    render();
+    return;
+  }
+  const passphrase = els.inputImportPass.value;
+  const mode: ImportMode = els.selectImportMode.value === 'replace' ? 'replace' : 'merge';
+
+  void runAction(async () => {
+    const rawJson = await file.text();
+    const payload = await sendRequest<{
+      readonly result: ImportResult;
+      readonly state: PopupState;
+    }>({
+      type: 'IMPORT_BACKUP',
+      rawJson,
+      passphrase,
+      mode,
+    });
+    ui.popupState = payload.state;
+    els.inputImportPass.value = '';
+    els.inputImportFile.value = '';
+    setBanner(
+      'ok',
+      `Cadangan dipulihkan (${String(payload.result.profileCount)} profil, ${String(payload.result.groupCount)} grup).`,
+    );
+  });
 });
 
 els.formAddDomain.addEventListener('submit', (event) => {
@@ -492,8 +590,9 @@ els.btnCleanSession.addEventListener('click', () => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (ui.isSaveOpen || ui.renamingProfileId || ui.confirmDeleteProfileId) {
+    if (ui.isSaveOpen || ui.isBackupOpen || ui.renamingProfileId || ui.confirmDeleteProfileId) {
       ui.isSaveOpen = false;
+      ui.isBackupOpen = false;
       ui.renamingProfileId = null;
       ui.confirmDeleteProfileId = null;
       render();

@@ -24,9 +24,15 @@ export interface CookieGateway {
 
 export interface TabGateway {
   getActiveTab(): Promise<BrowserTabInfo | null>;
+  listAllTabs(): Promise<BrowserTabInfo[]>;
   findMatchingTabs(domains: readonly string[], cookieStoreId?: string): Promise<BrowserTabInfo[]>;
   captureTabStorage(tabId: number): Promise<OriginStorageSnapshot | null>;
   clearTabStorage(tabId: number): Promise<boolean>;
   restoreTabStorage(tabId: number, snapshot: OriginStorageSnapshot): Promise<boolean>;
   reloadTab(tabId: number): Promise<boolean>;
+}
+
+export interface BadgeGateway {
+  setTabBadge(tabId: number, text: string, backgroundColor: string): Promise<void>;
+  clearTabBadge(tabId: number): Promise<void>;
 }

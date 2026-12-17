@@ -5,7 +5,9 @@ import {
   createEmptyStorageData,
   deleteProfile,
   ensureGroupForDomain,
+  getNextProfileId,
   getProfilesForGroup,
+  mergeImportedStorageData,
   removeDomainFromGroup,
   renameProfile,
   setActiveProfile,
@@ -184,5 +186,113 @@ describe('storage-model domain groups and profiles', () => {
     expect(() => renameProfile(ensured.data, 'missing', 'New')).toThrow(SessionSwitcherError);
     expect(() => deleteProfile(ensured.data, 'missing')).toThrow(SessionSwitcherError);
     expect(() => setActiveProfile(ensured.data, 'missing', null)).toThrow(SessionSwitcherError);
+  });
+
+  it('should cycle profiles in stable alphabetical order independent of updatedAt', () => {
+    let data = createEmptyStorageData();
+    const ensured = ensureGroupForDomain(data, 'hoyolab.com', () => 'g1');
+    data = ensured.data;
+
+    data = upsertProfile(data, {
+      groupId: 'g1',
+      label: 'Akun C',
+      cookies: [],
+      storageByOrigin: {},
+      now: 300,
+      createId: () => 'p_c',
+    }).data;
+    data = upsertProfile(data, {
+      groupId: 'g1',
+      label: 'Akun A',
+      cookies: [],
+      storageByOrigin: {},
+      now: 100,
+      createId: () => 'p_a',
+    }).data;
+    data = upsertProfile(data, {
+      groupId: 'g1',
+      label: 'Akun B',
+      cookies: [],
+      storageByOrigin: {},
+      now: 200,
+      createId: () => 'p_b',
+    }).data;
+
+    // Active is p_b -> next is p_c -> next is p_a -> next is p_b
+    expect(getNextProfileId(data, 'g1')).toBe('p_c');
+    data = setActiveProfile(data, 'g1', 'p_c');
+    expect(getNextProfileId(data, 'g1')).toBe('p_a');
+    data = setActiveProfile(data, 'g1', 'p_a');
+    expect(getNextProfileId(data, 'g1')).toBe('p_b');
+    expect(getNextProfileId(data, 'missing')).toBeNull();
+  });
+
+  it('should merge and replace imported storage data without domain conflicts', () => {
+    const current = {
+      domainGroups: {
+        g_local: {
+          id: 'g_local',
+          name: 'hoyolab.com',
+          domains: ['hoyolab.com'],
+          activeProfileId: 'p1',
+        },
+      },
+      profiles: {
+        p1: {
+          id: 'p1',
+          groupId: 'g_local',
+          label: 'Local A',
+          updatedAt: 100,
+          cookies: [],
+          storageByOrigin: {},
+        },
+      },
+    };
+
+    const imported = {
+      domainGroups: {
+        g_remote: {
+          id: 'g_remote',
+          name: 'hoyolab.com',
+          domains: ['hoyolab.com', 'hoyoverse.com'],
+          activeProfileId: 'p2',
+        },
+        g_github: {
+          id: 'g_github',
+          name: 'github.com',
+          domains: ['github.com'],
+          activeProfileId: 'p3',
+        },
+      },
+      profiles: {
+        p2: {
+          id: 'p2',
+          groupId: 'g_remote',
+          label: 'Remote B',
+          updatedAt: 200,
+          cookies: [],
+          storageByOrigin: {},
+        },
+        p3: {
+          id: 'p3',
+          groupId: 'g_github',
+          label: 'GH',
+          updatedAt: 300,
+          cookies: [],
+          storageByOrigin: {},
+        },
+      },
+    };
+
+    const merged = mergeImportedStorageData(current, imported, 'merge');
+    expect(Object.keys(merged.domainGroups)).toEqual(['g_local', 'g_github']);
+    expect(merged.domainGroups['g_local']?.domains).toEqual(['hoyolab.com', 'hoyoverse.com']);
+    expect(merged.profiles['p2']?.groupId).toBe('g_local');
+    expect(merged.profiles['p3']?.groupId).toBe('g_github');
+    expect(merged.domainGroups['g_github']?.activeProfileId).toBeNull();
+
+    const replaced = mergeImportedStorageData(current, imported, 'replace');
+    expect(Object.keys(replaced.domainGroups)).toEqual(['g_remote', 'g_github']);
+    expect(replaced.profiles['p1']).toBeUndefined();
   });
 });

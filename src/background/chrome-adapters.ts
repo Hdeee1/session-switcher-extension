@@ -9,6 +9,7 @@ import { logError, logWarn } from '../core/logger.js';
 import { validateStorageData } from '../core/storage-model.js';
 import type { ExtensionStorageData, OriginStorageSnapshot, StoredCookie } from '../core/types.js';
 import type {
+  BadgeGateway,
   BrowserTabInfo,
   CookieGateway,
   CookieSetSummary,
@@ -39,12 +40,22 @@ export class ChromeCookieGateway implements CookieGateway {
   ): Promise<StoredCookie[]> {
     const batches = await Promise.all(
       domains.map(async (domain) => {
-        const query: chrome.cookies.GetAllDetails = { domain };
+        const query: chrome.cookies.GetAllDetails = { domain, partitionKey: {} };
         if (storeId) {
           query.storeId = storeId;
         }
-        const cookies = await chrome.cookies.getAll(query);
-        return cookies.map((cookie) => toStoredCookie(cookie));
+        try {
+          const cookies = await chrome.cookies.getAll(query);
+          return cookies.map((cookie) => toStoredCookie(cookie));
+        } catch {
+          // Fallback for Chromium builds that reject empty partitionKey filter.
+          const fallbackQuery: chrome.cookies.GetAllDetails = { domain };
+          if (storeId) {
+            fallbackQuery.storeId = storeId;
+          }
+          const cookies = await chrome.cookies.getAll(fallbackQuery);
+          return cookies.map((cookie) => toStoredCookie(cookie));
+        }
       }),
     );
 
@@ -176,6 +187,18 @@ export class ChromeTabGateway implements TabGateway {
     return result;
   }
 
+  public async listAllTabs(): Promise<BrowserTabInfo[]> {
+    const allTabs = await chrome.tabs.query({});
+    const result: BrowserTabInfo[] = [];
+    for (const tab of allTabs) {
+      if (tab.id === undefined) {
+        continue;
+      }
+      result.push(tab.url !== undefined ? { id: tab.id, url: tab.url } : { id: tab.id });
+    }
+    return result;
+  }
+
   public async findMatchingTabs(
     domains: readonly string[],
     cookieStoreId?: string,
@@ -274,6 +297,32 @@ export class ChromeTabGateway implements TabGateway {
         reason: error instanceof Error ? error.message : String(error),
       });
       return false;
+    }
+  }
+}
+
+export class ChromeBadgeGateway implements BadgeGateway {
+  public async setTabBadge(tabId: number, text: string, backgroundColor: string): Promise<void> {
+    try {
+      await chrome.action.setBadgeText({ tabId, text });
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: backgroundColor });
+      await chrome.action.setBadgeTextColor({ tabId, color: '#FFFFFF' });
+    } catch (error) {
+      logWarn('badge_set_failed', {
+        tabId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  public async clearTabBadge(tabId: number): Promise<void> {
+    try {
+      await chrome.action.setBadgeText({ tabId, text: '' });
+    } catch (error) {
+      logWarn('badge_clear_failed', {
+        tabId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 }

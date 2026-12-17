@@ -89,6 +89,12 @@ body {
   min-width: 0;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .domain-title {
   margin: 0;
   font-family: var(--font-mono);
@@ -119,6 +125,34 @@ body {
   margin: 0 0 var(--space-2);
   font-size: 12px;
   color: var(--ink-secondary);
+}
+
+.backup-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.backup-divider {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.backup-heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.field-file {
+  padding: 4px var(--space-2);
+}
+
+.field-compact {
+  flex: 0 0 auto;
+  width: 112px;
 }
 
 .domain-list {

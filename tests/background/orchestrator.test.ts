@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SessionOrchestrator } from '../../src/background/orchestrator.js';
 import type {
+  BadgeGateway,
   BrowserTabInfo,
   CookieGateway,
   CookieSetSummary,
@@ -22,6 +23,18 @@ class InMemoryHarness {
   public activeTabId: number | null = null;
   public tabStorage = new Map<number, OriginStorageSnapshot>();
   public reloadedTabIds: number[] = [];
+  public badges = new Map<number, string>();
+
+  public readonly badgeGateway: BadgeGateway = {
+    setTabBadge: (tabId, text) => {
+      this.badges.set(tabId, text);
+      return Promise.resolve();
+    },
+    clearTabBadge: (tabId) => {
+      this.badges.delete(tabId);
+      return Promise.resolve();
+    },
+  };
 
   public readonly storageRepo: StorageRepository = {
     load: () => Promise.resolve(this.storageData),
@@ -53,6 +66,7 @@ class InMemoryHarness {
   public readonly tabGateway: TabGateway = {
     getActiveTab: () =>
       Promise.resolve(this.tabs.find((tab) => tab.id === this.activeTabId) ?? null),
+    listAllTabs: () => Promise.resolve([...this.tabs]),
     findMatchingTabs: (domains) =>
       Promise.resolve(this.tabs.filter((tab) => doesUrlMatchDomains(tab.url, domains))),
     captureTabStorage: (tabId) => Promise.resolve(this.tabStorage.get(tabId) ?? null),
@@ -229,5 +243,103 @@ describe('SessionOrchestrator end-to-end flows', () => {
     await expect(orchestrator.switchProfile('nonexistent')).rejects.toThrow(
       'Profil akun tidak ditemukan.',
     );
+  });
+
+  it('should auto-save active profile before switching unless cookies are empty (empty-session guard)', async () => {
+    const harness = new InMemoryHarness();
+    harness.tabs = [{ id: 10, url: 'https://act.hoyolab.com/', cookieStoreId: '0' }];
+    harness.activeTabId = 10;
+    harness.cookieJar = [makeCookie({ value: 'token-A-v1' })];
+    harness.tabStorage.set(10, { localStorage: { step: '1' }, sessionStorage: {} });
+
+    let seq = 0;
+    let clock = 1000;
+    const orchestrator = new SessionOrchestrator({
+      storage: harness.storageRepo,
+      cookies: harness.cookieGateway,
+      tabs: harness.tabGateway,
+      badges: harness.badgeGateway,
+      now: () => (clock += 1000),
+      createId: (prefix) => `${prefix}_${String(++seq)}`,
+    });
+
+    const profA = (await orchestrator.saveSession('Akun A')).profile;
+    expect(harness.badges.get(10)).toBe('AA');
+
+    // Simulate server rotating token A -> v2 and updating localStorage while Akun A is active
+    harness.cookieJar = [makeCookie({ value: 'token-B' })];
+    const profB = (await orchestrator.saveSession('Akun B')).profile;
+    expect(harness.badges.get(10)).toBe('AB');
+
+    // Switch to A, then simulate token rotation on A -> v2 before switching back to B
+    await orchestrator.switchProfile(profA.id);
+    harness.cookieJar = [makeCookie({ value: 'token-A-rotated-v2' })];
+    harness.tabStorage.set(10, { localStorage: { step: '2' }, sessionStorage: {} });
+
+    const switchedToB = await orchestrator.switchProfile(profB.id);
+    expect(switchedToB.result.autoSavedProfileLabel).toBe('Akun A');
+    expect(harness.storageData.profiles[profA.id]?.cookies[0]?.value).toBe('token-A-rotated-v2');
+    expect(
+      harness.storageData.profiles[profA.id]?.storageByOrigin['https://act.hoyolab.com']
+        ?.localStorage['step'],
+    ).toBe('2');
+
+    // Empty-session guard: if cookies are empty when switching away from B, B must NOT be overwritten
+    harness.cookieJar = [];
+    const switchedToA = await orchestrator.switchProfile(profA.id);
+    expect(switchedToA.result.autoSavedProfileLabel).toBeUndefined();
+    expect(harness.storageData.profiles[profB.id]?.cookies[0]?.value).toBe('token-B');
+  });
+
+  it('should cycle profiles stably via shortcut and sync badges + encrypted backup round-trip', async () => {
+    const harness = new InMemoryHarness();
+    harness.tabs = [
+      { id: 10, url: 'https://act.hoyolab.com/', cookieStoreId: '0' },
+      { id: 20, url: 'https://github.com/', cookieStoreId: '0' },
+    ];
+    harness.activeTabId = 10;
+    harness.cookieJar = [makeCookie({ value: 'tok-1' })];
+
+    let seq = 0;
+    let clock = 1765935300000;
+    const orchestrator = new SessionOrchestrator({
+      storage: harness.storageRepo,
+      cookies: harness.cookieGateway,
+      tabs: harness.tabGateway,
+      badges: harness.badgeGateway,
+      now: () => (clock += 1000),
+      createId: (prefix) => `${prefix}_${String(++seq)}`,
+      pbkdf2Iterations: 10_000,
+    });
+
+    await orchestrator.saveSession('Akun A');
+    await orchestrator.saveSession('Akun B');
+    await orchestrator.saveSession('Akun C');
+    // Active is Akun C -> cycle order must be A -> B -> C
+    expect((await orchestrator.cycleNextProfile()).result.profileLabel).toBe('Akun A');
+    expect(harness.badges.get(10)).toBe('AA');
+    expect(harness.badges.has(20)).toBe(false);
+
+    expect((await orchestrator.cycleNextProfile()).result.profileLabel).toBe('Akun B');
+    expect((await orchestrator.cycleNextProfile()).result.profileLabel).toBe('Akun C');
+    expect(harness.badges.get(10)).toBe('AC');
+
+    // Export encrypted backup, wipe storage, then import back
+    const exported = await orchestrator.exportBackup('my-secret-pass');
+    expect(exported.filename).toMatch(/^session-switcher-backup-\d{4}-\d{2}-\d{2}\.json$/);
+
+    harness.storageData = createEmptyStorageData();
+    const imported = await orchestrator.importBackup(
+      JSON.stringify(exported.envelope),
+      'my-secret-pass',
+      'replace',
+    );
+    expect(imported.result.profileCount).toBe(3);
+    expect(imported.result.groupCount).toBe(1);
+    expect(harness.badges.get(10)).toBe('AC');
+
+    // Sync badge on unsupported URL clears it
+    await orchestrator.syncBadgeForTab(10, 'brave://extensions');
+    expect(harness.badges.has(10)).toBe(false);
   });
 });

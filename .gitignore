@@ -1,6 +1,7 @@
 .agents
 AGENTS.md
 PRD.md
+pasca-mvp.md
 
 # Dependencies & Build
 node_modules/

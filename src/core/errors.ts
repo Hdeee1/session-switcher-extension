@@ -9,7 +9,11 @@ export type ErrorCode =
   | 'INVALID_REQUEST'
   | 'STORAGE_CORRUPT'
   | 'COOKIE_OPERATION_FAILED'
-  | 'TAB_NOT_FOUND';
+  | 'TAB_NOT_FOUND'
+  | 'INVALID_PASSPHRASE'
+  | 'INVALID_BACKUP_FORMAT'
+  | 'BACKUP_DECRYPT_FAILED'
+  | 'NO_SWITCH_TARGET';
 
 export class SessionSwitcherError extends Error {
   public readonly code: ErrorCode;

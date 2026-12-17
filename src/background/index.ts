@@ -1,7 +1,8 @@
 import { SessionSwitcherError, toErrorMessage } from '../core/errors.js';
-import { logError } from '../core/logger.js';
-import type { RuntimeRequest, RuntimeResponse } from '../core/types.js';
+import { logError, logWarn } from '../core/logger.js';
+import type { ImportMode, RuntimeRequest, RuntimeResponse } from '../core/types.js';
 import {
+  ChromeBadgeGateway,
   ChromeCookieGateway,
   ChromeStorageRepository,
   ChromeTabGateway,
@@ -12,10 +13,15 @@ const orchestrator = new SessionOrchestrator({
   storage: new ChromeStorageRepository(),
   cookies: new ChromeCookieGateway(),
   tabs: new ChromeTabGateway(),
+  badges: new ChromeBadgeGateway(),
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function isImportMode(value: unknown): value is ImportMode {
+  return value === 'merge' || value === 'replace';
 }
 
 function parseRuntimeRequest(raw: unknown): RuntimeRequest {
@@ -82,6 +88,25 @@ function parseRuntimeRequest(raw: unknown): RuntimeRequest {
         throw new SessionSwitcherError('INVALID_REQUEST', 'ID profil wajib diisi.');
       }
       return { type: 'DELETE_PROFILE', profileId: raw['profileId'] };
+    case 'EXPORT_BACKUP':
+      if (typeof raw['passphrase'] !== 'string') {
+        throw new SessionSwitcherError('INVALID_REQUEST', 'Passphrase wajib diisi.');
+      }
+      return { type: 'EXPORT_BACKUP', passphrase: raw['passphrase'] };
+    case 'IMPORT_BACKUP':
+      if (
+        typeof raw['rawJson'] !== 'string' ||
+        typeof raw['passphrase'] !== 'string' ||
+        !isImportMode(raw['mode'])
+      ) {
+        throw new SessionSwitcherError('INVALID_REQUEST', 'Parameter impor cadangan tidak valid.');
+      }
+      return {
+        type: 'IMPORT_BACKUP',
+        rawJson: raw['rawJson'],
+        passphrase: raw['passphrase'],
+        mode: raw['mode'],
+      };
     default:
       throw new SessionSwitcherError('INVALID_REQUEST', `Aksi tidak dikenal: ${raw['type']}`);
   }
@@ -116,6 +141,13 @@ async function handleRequest(raw: unknown): Promise<RuntimeResponse> {
         };
       case 'DELETE_PROFILE':
         return { ok: true, data: await orchestrator.deleteProfile(request.profileId) };
+      case 'EXPORT_BACKUP':
+        return { ok: true, data: await orchestrator.exportBackup(request.passphrase) };
+      case 'IMPORT_BACKUP':
+        return {
+          ok: true,
+          data: await orchestrator.importBackup(request.rawJson, request.passphrase, request.mode),
+        };
     }
   } catch (error) {
     logError('runtime_message_failed', error);
@@ -133,4 +165,38 @@ async function handleRequest(raw: unknown): Promise<RuntimeResponse> {
 chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
   void handleRequest(message).then(sendResponse);
   return true;
+});
+
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  void chrome.tabs
+    .get(activeInfo.tabId)
+    .then((tab) => orchestrator.syncBadgeForTab(activeInfo.tabId, tab.url))
+    .catch((error: unknown) => {
+      logWarn('tab_activated_badge_sync_failed', {
+        tabId: activeInfo.tabId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    });
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' || changeInfo.url !== undefined) {
+    void orchestrator.syncBadgeForTab(tabId, changeInfo.url ?? tab.url).catch((error: unknown) => {
+      logWarn('tab_updated_badge_sync_failed', {
+        tabId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== 'cycle-next-profile') {
+    return;
+  }
+  void orchestrator.cycleNextProfile().catch((error: unknown) => {
+    logWarn('command_cycle_next_skipped', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  });
 });
