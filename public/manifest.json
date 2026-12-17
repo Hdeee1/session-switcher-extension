@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Personal Session Switcher",
+  "version": "0.1.0",
+  "description": "Save and switch multi-account browser sessions in one click without server-side logout.",
+  "permissions": ["cookies", "storage", "tabs", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "action": {
+    "default_title": "Session Switcher",
+    "default_popup": "src/popup/index.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
+}
