@@ -4,9 +4,100 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Session Switcher</title>
+    <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main id="app"></main>
+    <div id="app" class="shell" aria-busy="true">
+      <header id="header" class="header" hidden>
+        <div class="header-context">
+          <h1 id="domain-title" class="domain-title"></h1>
+          <span id="domain-extra" class="domain-extra" hidden></span>
+        </div>
+        <button
+          id="btn-toggle-group"
+          type="button"
+          class="btn-quiet"
+          aria-expanded="false"
+          aria-controls="group-drawer"
+        >
+          Grup
+        </button>
+      </header>
+
+      <section id="group-drawer" class="drawer" hidden aria-label="Pengaturan grup domain">
+        <p class="drawer-help">
+          Domain dalam satu grup berbagi operasi simpan, pindah, dan bersihkan sesi.
+        </p>
+        <ul id="group-domain-list" class="domain-list"></ul>
+        <form id="form-add-domain" class="inline-form" novalidate>
+          <label for="input-domain" class="sr-only">Tambah domain terkait</label>
+          <input
+            id="input-domain"
+            name="domain"
+            type="text"
+            class="field"
+            placeholder="contoh: hoyoverse.com"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn-secondary">Tambah</button>
+        </form>
+      </section>
+
+      <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+      <main id="main-view" class="main-view">
+        <div id="state-loading" class="state-panel">
+          <p class="state-text">Memuat sesi tab aktif...</p>
+        </div>
+
+        <section id="state-unsupported" class="state-panel" hidden>
+          <h1 class="state-title">Halaman tidak didukung</h1>
+          <p id="unsupported-reason" class="state-text"></p>
+        </section>
+
+        <section id="state-empty" class="state-panel" hidden>
+          <p class="state-title">Belum ada profil tersimpan</p>
+          <p class="state-text">
+            Login ke akun pertama pada situs ini, lalu klik Simpan sesi di bawah.
+          </p>
+        </section>
+
+        <ul id="profile-list" class="profile-list" hidden aria-label="Daftar profil sesi"></ul>
+      </main>
+
+      <section id="save-panel" class="save-panel" hidden aria-label="Simpan sesi saat ini">
+        <form id="form-save-session" class="save-form" novalidate>
+          <div class="field-group">
+            <label for="input-profile-label" class="field-label">Nama profil</label>
+            <input
+              id="input-profile-label"
+              name="label"
+              type="text"
+              class="field"
+              maxlength="60"
+              placeholder="contoh: Akun Utama"
+              autocomplete="off"
+              required
+            />
+          </div>
+          <div id="overwrite-group" class="field-group" hidden>
+            <label for="select-overwrite" class="field-label">Target penyimpanan</label>
+            <select id="select-overwrite" name="overwriteProfileId" class="field"></select>
+          </div>
+          <div class="save-actions">
+            <button type="submit" class="btn-primary">Simpan sekarang</button>
+            <button id="btn-cancel-save" type="button" class="btn-quiet">Batal</button>
+          </div>
+        </form>
+      </section>
+
+      <footer id="footer" class="footer" hidden>
+        <button id="btn-open-save" type="button" class="btn-primary">Simpan sesi</button>
+        <button id="btn-clean-session" type="button" class="btn-secondary">Sesi bersih</button>
+      </footer>
+    </div>
+
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>

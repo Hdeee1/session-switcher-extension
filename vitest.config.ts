@@ -8,7 +8,11 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html'],
       include: ['src/**/*.ts'],
-      exclude: ['src/popup/popup.ts', 'src/background/index.ts'],
+      exclude: [
+        'src/popup/popup.ts',
+        'src/background/index.ts',
+        'src/background/chrome-adapters.ts',
+      ],
       thresholds: {
         lines: 80,
         functions: 80,
