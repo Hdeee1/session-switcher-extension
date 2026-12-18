@@ -5,6 +5,7 @@ import type {
   RuntimeRequest,
   RuntimeResponse,
   SessionProfile,
+  SessionScope,
   SwitchResult,
 } from '../core/types.js';
 
@@ -13,6 +14,7 @@ interface UiState {
   isBusy: boolean;
   isGroupOpen: boolean;
   isSaveOpen: boolean;
+  useGroupScope: boolean;
   renamingProfileId: string | null;
   confirmDeleteProfileId: string | null;
   banner: { readonly tone: 'ok' | 'error'; readonly text: string } | null;
@@ -23,6 +25,7 @@ const ui: UiState = {
   isBusy: false,
   isGroupOpen: false,
   isSaveOpen: false,
+  useGroupScope: false,
   renamingProfileId: null,
   confirmDeleteProfileId: null,
   banner: null,
@@ -40,12 +43,15 @@ const els = {
   app: requireElement('app', HTMLDivElement),
   header: requireElement('header', HTMLElement),
   domainTitle: requireElement('domain-title', HTMLHeadingElement),
+  scopeLabel: requireElement('scope-label', HTMLSpanElement),
   domainExtra: requireElement('domain-extra', HTMLSpanElement),
   btnToggleGroup: requireElement('btn-toggle-group', HTMLButtonElement),
   groupDrawer: requireElement('group-drawer', HTMLElement),
   groupDomainList: requireElement('group-domain-list', HTMLUListElement),
   formAddDomain: requireElement('form-add-domain', HTMLFormElement),
   inputDomain: requireElement('input-domain', HTMLInputElement),
+  groupScopeOption: requireElement('group-scope-option', HTMLLabelElement),
+  checkboxGroupScope: requireElement('checkbox-group-scope', HTMLInputElement),
   statusBanner: requireElement('status-banner', HTMLDivElement),
   stateLoading: requireElement('state-loading', HTMLDivElement),
   stateUnsupported: requireElement('state-unsupported', HTMLElement),
@@ -63,12 +69,54 @@ const els = {
   btnCleanSession: requireElement('btn-clean-session', HTMLButtonElement),
 };
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+type IconName = 'pencil' | 'trash' | 'x';
+
+const ICON_PATHS: Record<IconName, readonly string[]> = {
+  pencil: [
+    'M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z',
+    'm15 5 4 4',
+  ],
+  trash: ['M3 6h18', 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6', 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'],
+  x: ['M18 6 6 18', 'm6 6 12 12'],
+};
+
+function createIcon(name: IconName, size = 16): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  for (const d of ICON_PATHS[name]) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+function getEffectiveScope(): SessionScope {
+  const state = ui.popupState;
+  if (state?.status === 'ready' && state.group.domains.length > 1 && ui.useGroupScope) {
+    return 'group';
+  }
+  return 'active-page';
+}
+
 async function sendRequest<T>(request: RuntimeRequest): Promise<T> {
   const response = await chrome.runtime.sendMessage<RuntimeRequest, RuntimeResponse<T> | undefined>(
     request,
   );
   if (!response) {
-    throw new Error('Service worker tidak merespons. Coba buka ulang popup.');
+    throw new Error('Service worker tidak merespons. Coba buka ulang popup');
   }
   if (!response.ok) {
     throw new Error(response.error);
@@ -93,7 +141,7 @@ async function runAction(action: () => Promise<void>): Promise<void> {
   try {
     await action();
   } catch (error) {
-    setBanner('error', error instanceof Error ? error.message : 'Operasi gagal dijalankan.');
+    setBanner('error', error instanceof Error ? error.message : 'Operasi gagal dijalankan');
   } finally {
     ui.isBusy = false;
     render();
@@ -114,7 +162,7 @@ function renderDomainChips(groupId: string, domains: readonly string[]): void {
       const removeBtn = document.createElement('button');
       removeBtn.type = 'button';
       removeBtn.className = 'chip-remove';
-      removeBtn.textContent = '×';
+      removeBtn.appendChild(createIcon('x', 14));
       removeBtn.setAttribute('aria-label', `Hapus domain ${domain} dari grup`);
       removeBtn.disabled = ui.isBusy;
       removeBtn.addEventListener('click', () => {
@@ -125,7 +173,10 @@ function renderDomainChips(groupId: string, domains: readonly string[]): void {
             domain,
           });
           ui.popupState = nextState;
-          setBanner('ok', `Domain ${domain} dihapus dari grup.`);
+          if (nextState.status === 'ready' && nextState.group.domains.length <= 1) {
+            ui.useGroupScope = false;
+          }
+          setBanner('ok', `Domain ${domain} dihapus dari grup`);
         });
       });
       li.appendChild(removeBtn);
@@ -140,16 +191,16 @@ function renderProfileRow(profile: ProfileSummary): HTMLLIElement {
   li.className = 'profile-item';
   li.dataset['active'] = String(profile.isActive);
 
-  const top = document.createElement('div');
-  top.className = 'profile-top';
+  const row = document.createElement('div');
+  row.className = 'profile-row';
 
   const switchBtn = document.createElement('button');
   switchBtn.type = 'button';
   switchBtn.className = 'profile-switch-btn';
-  switchBtn.textContent = profile.label;
   switchBtn.disabled = ui.isBusy;
   switchBtn.title = `Pindah ke ${profile.label}`;
   switchBtn.addEventListener('click', () => {
+    const scope = getEffectiveScope();
     void runAction(async () => {
       const payload = await sendRequest<{
         readonly result: SwitchResult;
@@ -157,27 +208,117 @@ function renderProfileRow(profile: ProfileSummary): HTMLLIElement {
       }>({
         type: 'SWITCH_PROFILE',
         profileId: profile.id,
+        scope,
       });
       ui.popupState = payload.state;
       ui.renamingProfileId = null;
       ui.confirmDeleteProfileId = null;
+      const scopeText = payload.result.scope === 'group' ? 'semua tab grup' : 'halaman aktif';
       const warnSuffix =
         payload.result.failedCookies > 0
-          ? ` (${String(payload.result.failedCookies)} cookie gagal dipulihkan)`
+          ? ` · ${String(payload.result.failedCookies)} cookie gagal`
           : '';
-      setBanner('ok', `Beralih ke ${payload.result.profileLabel}.${warnSuffix}`);
+      setBanner('ok', `Beralih ke ${payload.result.profileLabel} (${scopeText})${warnSuffix}`);
     });
   });
-  top.appendChild(switchBtn);
+
+  const dot = document.createElement('span');
+  dot.className = 'status-dot';
+  dot.setAttribute('aria-hidden', 'true');
+
+  const info = document.createElement('div');
+  info.className = 'profile-info';
+
+  const heading = document.createElement('div');
+  heading.className = 'profile-heading';
+
+  const nameSpan = document.createElement('span');
+  nameSpan.className = 'profile-name';
+  nameSpan.textContent = profile.label;
+  heading.appendChild(nameSpan);
 
   if (profile.isActive) {
-    const badge = document.createElement('span');
-    badge.className = 'active-badge';
-    badge.textContent = 'Aktif';
-    top.appendChild(badge);
+    const activeLabel = document.createElement('span');
+    activeLabel.className = 'active-label';
+    activeLabel.textContent = 'Aktif';
+    heading.appendChild(activeLabel);
   }
 
-  li.appendChild(top);
+  const meta = document.createElement('span');
+  meta.className = 'profile-meta';
+  meta.textContent = `${String(profile.cookieCount)} cookie · ${String(profile.originCount)} origin`;
+
+  info.append(heading, meta);
+  switchBtn.append(dot, info);
+  row.appendChild(switchBtn);
+
+  if (ui.renamingProfileId !== profile.id) {
+    const actions = document.createElement('div');
+    actions.className = 'profile-actions';
+
+    if (ui.confirmDeleteProfileId === profile.id) {
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn-danger-inline';
+      confirmBtn.textContent = 'Hapus';
+      confirmBtn.disabled = ui.isBusy;
+      confirmBtn.addEventListener('click', () => {
+        void runAction(async () => {
+          const nextState = await sendRequest<PopupState>({
+            type: 'DELETE_PROFILE',
+            profileId: profile.id,
+          });
+          ui.popupState = nextState;
+          ui.confirmDeleteProfileId = null;
+          setBanner('ok', `Profil ${profile.label} dihapus`);
+        });
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn-quiet';
+      cancelBtn.textContent = 'Batal';
+      cancelBtn.disabled = ui.isBusy;
+      cancelBtn.addEventListener('click', () => {
+        ui.confirmDeleteProfileId = null;
+        render();
+      });
+
+      actions.append(confirmBtn, cancelBtn);
+    } else {
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn-icon';
+      renameBtn.setAttribute('aria-label', `Ubah nama ${profile.label}`);
+      renameBtn.title = 'Ubah nama';
+      renameBtn.appendChild(createIcon('pencil'));
+      renameBtn.disabled = ui.isBusy;
+      renameBtn.addEventListener('click', () => {
+        ui.renamingProfileId = profile.id;
+        ui.confirmDeleteProfileId = null;
+        render();
+      });
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'btn-icon btn-icon-danger';
+      deleteBtn.setAttribute('aria-label', `Hapus profil ${profile.label}`);
+      deleteBtn.title = 'Hapus profil';
+      deleteBtn.appendChild(createIcon('trash'));
+      deleteBtn.disabled = ui.isBusy;
+      deleteBtn.addEventListener('click', () => {
+        ui.confirmDeleteProfileId = profile.id;
+        ui.renamingProfileId = null;
+        render();
+      });
+
+      actions.append(renameBtn, deleteBtn);
+    }
+
+    row.appendChild(actions);
+  }
+
+  li.appendChild(row);
 
   if (ui.renamingProfileId === profile.id) {
     const form = document.createElement('form');
@@ -218,7 +359,7 @@ function renderProfileRow(profile: ProfileSummary): HTMLLIElement {
         });
         ui.popupState = nextState;
         ui.renamingProfileId = null;
-        setBanner('ok', 'Nama profil diperbarui.');
+        setBanner('ok', 'Nama profil diperbarui');
       });
     });
 
@@ -228,77 +369,8 @@ function renderProfileRow(profile: ProfileSummary): HTMLLIElement {
       input.focus();
       input.select();
     });
-    return li;
   }
 
-  const bottom = document.createElement('div');
-  bottom.className = 'profile-bottom';
-
-  const meta = document.createElement('span');
-  meta.className = 'profile-meta';
-  meta.textContent = `${String(profile.cookieCount)} cookie, ${String(profile.originCount)} origin`;
-  bottom.appendChild(meta);
-
-  const actions = document.createElement('div');
-  actions.className = 'profile-actions';
-
-  if (ui.confirmDeleteProfileId === profile.id) {
-    const confirmBtn = document.createElement('button');
-    confirmBtn.type = 'button';
-    confirmBtn.className = 'btn-danger-link';
-    confirmBtn.textContent = 'Konfirmasi hapus';
-    confirmBtn.disabled = ui.isBusy;
-    confirmBtn.addEventListener('click', () => {
-      void runAction(async () => {
-        const nextState = await sendRequest<PopupState>({
-          type: 'DELETE_PROFILE',
-          profileId: profile.id,
-        });
-        ui.popupState = nextState;
-        ui.confirmDeleteProfileId = null;
-        setBanner('ok', `Profil ${profile.label} dihapus.`);
-      });
-    });
-
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'btn-quiet';
-    cancelBtn.textContent = 'Batal';
-    cancelBtn.disabled = ui.isBusy;
-    cancelBtn.addEventListener('click', () => {
-      ui.confirmDeleteProfileId = null;
-      render();
-    });
-
-    actions.append(confirmBtn, cancelBtn);
-  } else {
-    const renameBtn = document.createElement('button');
-    renameBtn.type = 'button';
-    renameBtn.className = 'btn-quiet';
-    renameBtn.textContent = 'Ubah';
-    renameBtn.disabled = ui.isBusy;
-    renameBtn.addEventListener('click', () => {
-      ui.renamingProfileId = profile.id;
-      ui.confirmDeleteProfileId = null;
-      render();
-    });
-
-    const deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.className = 'btn-danger-link';
-    deleteBtn.textContent = 'Hapus';
-    deleteBtn.disabled = ui.isBusy;
-    deleteBtn.addEventListener('click', () => {
-      ui.confirmDeleteProfileId = profile.id;
-      ui.renamingProfileId = null;
-      render();
-    });
-
-    actions.append(renameBtn, deleteBtn);
-  }
-
-  bottom.appendChild(actions);
-  li.appendChild(bottom);
   return li;
 }
 
@@ -333,6 +405,7 @@ function render(): void {
   els.btnCleanSession.disabled = ui.isBusy;
   els.btnToggleGroup.disabled = ui.isBusy;
   els.btnCancelSave.disabled = ui.isBusy;
+  els.checkboxGroupScope.disabled = ui.isBusy;
 
   if (ui.banner) {
     els.statusBanner.hidden = false;
@@ -374,13 +447,21 @@ function render(): void {
   els.header.hidden = false;
   els.footer.hidden = false;
 
-  els.domainTitle.textContent = state.group.name;
+  els.domainTitle.textContent = state.site.hostname;
+  const effectiveScope = getEffectiveScope();
+  els.scopeLabel.dataset['scope'] = effectiveScope;
+  els.scopeLabel.textContent = effectiveScope === 'group' ? 'Semua tab grup' : 'Halaman aktif saja';
+
   const extraCount = state.group.domains.length - 1;
   if (extraCount > 0) {
     els.domainExtra.hidden = false;
-    els.domainExtra.textContent = `+${String(extraCount)} domain`;
+    els.domainExtra.textContent = `· +${String(extraCount)} domain`;
+    els.groupScopeOption.hidden = false;
+    els.checkboxGroupScope.checked = ui.useGroupScope;
   } else {
     els.domainExtra.hidden = true;
+    els.groupScopeOption.hidden = true;
+    els.checkboxGroupScope.checked = false;
   }
 
   els.btnToggleGroup.setAttribute('aria-expanded', String(ui.isGroupOpen));
@@ -412,6 +493,11 @@ els.btnToggleGroup.addEventListener('click', () => {
   }
 });
 
+els.checkboxGroupScope.addEventListener('change', () => {
+  ui.useGroupScope = els.checkboxGroupScope.checked;
+  render();
+});
+
 els.formAddDomain.addEventListener('submit', (event) => {
   event.preventDefault();
   const state = ui.popupState;
@@ -427,7 +513,7 @@ els.formAddDomain.addEventListener('submit', (event) => {
     });
     ui.popupState = nextState;
     els.inputDomain.value = '';
-    setBanner('ok', 'Domain ditambahkan ke grup.');
+    setBanner('ok', 'Domain ditambahkan ke grup');
   });
 });
 
@@ -461,32 +547,36 @@ els.formSaveSession.addEventListener('submit', (event) => {
   event.preventDefault();
   const label = els.inputProfileLabel.value;
   const overwriteId = els.selectOverwrite.value;
+  const scope = getEffectiveScope();
 
   void runAction(async () => {
     const payload = await sendRequest<{
       readonly profile: SessionProfile;
       readonly state: PopupState;
-    }>(
-      overwriteId
-        ? { type: 'SAVE_SESSION', label, overwriteProfileId: overwriteId }
-        : { type: 'SAVE_SESSION', label },
-    );
+    }>({
+      type: 'SAVE_SESSION',
+      label,
+      ...(overwriteId ? { overwriteProfileId: overwriteId } : {}),
+      scope,
+    });
     ui.popupState = payload.state;
     ui.isSaveOpen = false;
     els.inputProfileLabel.value = '';
-    setBanner('ok', `Sesi tersimpan (${payload.profile.label}).`);
+    setBanner('ok', `Sesi tersimpan (${payload.profile.label})`);
   });
 });
 
 els.btnCleanSession.addEventListener('click', () => {
+  const scope = getEffectiveScope();
   void runAction(async () => {
     const payload = await sendRequest<{
       readonly result: CleanResult;
       readonly state: PopupState;
-    }>({ type: 'CLEAN_SESSION' });
+    }>({ type: 'CLEAN_SESSION', scope });
     ui.popupState = payload.state;
     ui.isSaveOpen = false;
-    setBanner('ok', 'Sesi dibersihkan. Silakan login akun baru.');
+    const scopeText = payload.result.scope === 'group' ? 'grup' : 'halaman aktif';
+    setBanner('ok', `Sesi ${scopeText} dibersihkan`);
   });
 });
 

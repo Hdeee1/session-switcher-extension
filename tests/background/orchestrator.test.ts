@@ -88,7 +88,7 @@ function makeCookie(overrides: Partial<StoredCookie>): StoredCookie {
 }
 
 describe('SessionOrchestrator end-to-end flows', () => {
-  it('should return unsupported state on internal browser URLs without crashing (AC #5)', async () => {
+  it('should return unsupported state on internal browser URLs without crashing', async () => {
     const harness = new InMemoryHarness();
     harness.tabs = [{ id: 1, url: 'brave://extensions' }];
     harness.activeTabId = 1;
@@ -103,7 +103,104 @@ describe('SessionOrchestrator end-to-end flows', () => {
     expect(state.status).toBe('unsupported');
   });
 
-  it('should save 2 HoYoLAB accounts across grouped domains, clean session safely, and switch while reloading all matching tabs (AC #1, #2, #3)', async () => {
+  it('should isolate save, clean, and switch to active page only by default even when domains are grouped', async () => {
+    const harness = new InMemoryHarness();
+    harness.tabs = [
+      { id: 10, url: 'https://music.youtube.com/library', cookieStoreId: '0' },
+      { id: 11, url: 'https://www.youtube.com/watch?v=123', cookieStoreId: '0' },
+      { id: 12, url: 'https://mail.google.com/mail/u/0/', cookieStoreId: '0' },
+    ];
+    harness.activeTabId = 10;
+    harness.cookieJar = [
+      makeCookie({ name: 'SAPISID', value: 'yt-A', domain: '.youtube.com' }),
+      makeCookie({ name: 'SID', value: 'google-keep', domain: '.google.com' }),
+    ];
+    harness.tabStorage.set(10, {
+      localStorage: { account: 'yt-music-A' },
+      sessionStorage: { queue: 'A' },
+    });
+    harness.tabStorage.set(11, {
+      localStorage: { account: 'yt-main-untouched' },
+      sessionStorage: {},
+    });
+    harness.tabStorage.set(12, {
+      localStorage: { mailUser: 'gmail-untouched' },
+      sessionStorage: {},
+    });
+
+    let idSeq = 0;
+    let clock = 1000;
+    const orchestrator = new SessionOrchestrator({
+      storage: harness.storageRepo,
+      cookies: harness.cookieGateway,
+      tabs: harness.tabGateway,
+      now: () => (clock += 1000),
+      createId: (prefix) => `${prefix}_${String(++idSeq)}`,
+    });
+
+    const initial = await orchestrator.getPopupState();
+    expect(initial.status).toBe('ready');
+    if (initial.status !== 'ready') return;
+
+    // Group youtube.com and google.com together
+    await orchestrator.addDomain(initial.group.id, 'google.com');
+
+    // Default saveSession captures only active page domain cookies and active tab storage
+    const savedA = await orchestrator.saveSession('Akun Musik A');
+    expect(savedA.profile.cookies).toHaveLength(1);
+    expect(savedA.profile.cookies[0]?.domain).toBe('.youtube.com');
+    expect(Object.keys(savedA.profile.storageByOrigin)).toEqual(['https://music.youtube.com']);
+
+    // Default cleanSession removes only youtube.com cookies and clears only active tab
+    harness.reloadedTabIds = [];
+    const cleaned = await orchestrator.cleanSession();
+    expect(cleaned.result.scope).toBe('active-page');
+    expect(cleaned.result.removedCookies).toBe(1);
+    expect(cleaned.result.clearedTabs).toBe(1);
+    expect(harness.reloadedTabIds).toEqual([10]);
+    expect(harness.cookieJar.map((c) => c.domain)).toEqual(['.google.com']);
+    expect(harness.tabStorage.get(10)?.localStorage).toEqual({});
+    expect(harness.tabStorage.get(11)?.localStorage['account']).toBe('yt-main-untouched');
+    expect(harness.tabStorage.get(12)?.localStorage['mailUser']).toBe('gmail-untouched');
+
+    // Simulate logging into Account B on youtube.com while google.com stays untouched
+    harness.cookieJar.push(makeCookie({ name: 'SAPISID', value: 'yt-B', domain: '.youtube.com' }));
+    harness.tabStorage.set(10, {
+      localStorage: { account: 'yt-music-B' },
+      sessionStorage: { queue: 'B' },
+    });
+    const savedGroupB = await orchestrator.saveSession('Akun Grup B', undefined, 'group');
+    expect(savedGroupB.profile.cookies).toHaveLength(2);
+
+    // Default switchProfile back to Account A only touches youtube.com cookies and reloads ONLY active tab 10
+    harness.reloadedTabIds = [];
+    const switched = await orchestrator.switchProfile(savedA.profile.id);
+    expect(switched.result.scope).toBe('active-page');
+    expect(switched.result.restoredCookies).toBe(1);
+    expect(switched.result.reloadedTabs).toBe(1);
+    expect(harness.reloadedTabIds).toEqual([10]);
+    expect(harness.cookieJar.find((c) => c.domain === '.youtube.com')?.value).toBe('yt-A');
+    expect(harness.cookieJar.find((c) => c.domain === '.google.com')?.value).toBe('google-keep');
+    expect(harness.tabStorage.get(10)?.localStorage['account']).toBe('yt-music-A');
+    expect(harness.tabStorage.get(11)?.localStorage['account']).toBe('yt-main-untouched');
+    expect(harness.tabStorage.get(12)?.localStorage['mailUser']).toBe('gmail-untouched');
+
+    // Switching in active-page mode to a profile that also stored google.com cookies still ignores google.com
+    harness.cookieJar = [
+      makeCookie({ name: 'SAPISID', value: 'yt-A', domain: '.youtube.com' }),
+      makeCookie({ name: 'SID', value: 'google-live-different', domain: '.google.com' }),
+    ];
+    harness.reloadedTabIds = [];
+    const switchedScoped = await orchestrator.switchProfile(savedGroupB.profile.id);
+    expect(switchedScoped.result.restoredCookies).toBe(1);
+    expect(switchedScoped.result.reloadedTabs).toBe(1);
+    expect(harness.cookieJar.find((c) => c.domain === '.youtube.com')?.value).toBe('yt-B');
+    expect(harness.cookieJar.find((c) => c.domain === '.google.com')?.value).toBe(
+      'google-live-different',
+    );
+  });
+
+  it('should support explicit group scope across grouped domains and reload all matching tabs', async () => {
     const harness = new InMemoryHarness();
     harness.tabs = [
       { id: 10, url: 'https://act.hoyolab.com/ys/event/signin', cookieStoreId: '0' },
@@ -140,28 +237,27 @@ describe('SessionOrchestrator end-to-end flows', () => {
       createId: (prefix) => `${prefix}_${String(++idSeq)}`,
     });
 
-    // F-01: open popup -> auto-creates hoyolab.com group
     const initial = await orchestrator.getPopupState();
     expect(initial.status).toBe('ready');
     if (initial.status !== 'ready') return;
 
-    // F-05: link hoyoverse.com to hoyolab.com group
     const grouped = await orchestrator.addDomain(initial.group.id, 'hoyoverse.com');
     expect(grouped.status).toBe('ready');
     if (grouped.status !== 'ready') return;
     expect(grouped.group.domains).toEqual(['hoyolab.com', 'hoyoverse.com']);
 
-    // F-02: save Account A
-    const savedA = await orchestrator.saveSession('Akun A');
+    // Save Account A with explicit group scope
+    const savedA = await orchestrator.saveSession('Akun A', undefined, 'group');
     expect(savedA.profile.cookies).toHaveLength(3);
     expect(Object.keys(savedA.profile.storageByOrigin)).toEqual([
       'https://www.hoyolab.com',
       'https://act.hoyolab.com',
     ]);
 
-    // F-04: Clean Session clears local cookies & storage without deleting Account A
+    // Clean Session with explicit group scope
     harness.reloadedTabIds = [];
-    const cleaned = await orchestrator.cleanSession();
+    const cleaned = await orchestrator.cleanSession('group');
+    expect(cleaned.result.scope).toBe('group');
     expect(cleaned.result.removedCookies).toBe(3);
     expect(cleaned.result.clearedTabs).toBe(2);
     expect(harness.cookieJar).toHaveLength(0);
@@ -177,12 +273,13 @@ describe('SessionOrchestrator end-to-end flows', () => {
       localStorage: { uid: 'B-act' },
       sessionStorage: { s: 'B' },
     });
-    const savedB = await orchestrator.saveSession('Akun B');
+    const savedB = await orchestrator.saveSession('Akun B', undefined, 'group');
     expect(savedB.profile.label).toBe('Akun B');
 
-    // F-03: Switch back to Account A -> restores cookies & storage, reloads BOTH hoyolab tabs (not github)
+    // Switch back to Account A with explicit group scope -> reloads BOTH hoyolab tabs (not github)
     harness.reloadedTabIds = [];
-    const switched = await orchestrator.switchProfile(savedA.profile.id);
+    const switched = await orchestrator.switchProfile(savedA.profile.id, 'group');
+    expect(switched.result.scope).toBe('group');
     expect(switched.result.profileLabel).toBe('Akun A');
     expect(switched.result.restoredCookies).toBe(3);
     expect(switched.result.reloadedTabs).toBe(2);
@@ -191,7 +288,7 @@ describe('SessionOrchestrator end-to-end flows', () => {
     expect(harness.tabStorage.get(10)?.localStorage['uid']).toBe('A-act');
     expect(harness.tabStorage.get(11)?.localStorage['uid']).toBe('A-www');
 
-    // F-06: Rename & Delete Account B
+    // Rename & Delete Account B
     const afterRename = await orchestrator.renameProfile(savedB.profile.id, 'Alt HoYo');
     expect(afterRename.status).toBe('ready');
     if (afterRename.status !== 'ready') return;

@@ -1,6 +1,7 @@
 import { SessionSwitcherError, toErrorMessage } from '../core/errors.js';
 import { logError } from '../core/logger.js';
-import type { RuntimeRequest, RuntimeResponse } from '../core/types.js';
+import { parseRuntimeRequest } from '../core/runtime-request.js';
+import type { RuntimeResponse } from '../core/types.js';
 import {
   ChromeCookieGateway,
   ChromeStorageRepository,
@@ -14,79 +15,6 @@ const orchestrator = new SessionOrchestrator({
   tabs: new ChromeTabGateway(),
 });
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function parseRuntimeRequest(raw: unknown): RuntimeRequest {
-  if (!isRecord(raw) || typeof raw['type'] !== 'string') {
-    throw new SessionSwitcherError('INVALID_REQUEST', 'Format pesan runtime tidak valid.');
-  }
-
-  switch (raw['type']) {
-    case 'GET_POPUP_STATE':
-      return { type: 'GET_POPUP_STATE' };
-    case 'CLEAN_SESSION':
-      return { type: 'CLEAN_SESSION' };
-    case 'SAVE_SESSION':
-      if (typeof raw['label'] !== 'string') {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'Label profil wajib berupa teks.');
-      }
-      if (
-        raw['overwriteProfileId'] !== undefined &&
-        typeof raw['overwriteProfileId'] !== 'string'
-      ) {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'ID profil overwrite tidak valid.');
-      }
-      return raw['overwriteProfileId'] !== undefined
-        ? {
-            type: 'SAVE_SESSION',
-            label: raw['label'],
-            overwriteProfileId: raw['overwriteProfileId'],
-          }
-        : { type: 'SAVE_SESSION', label: raw['label'] };
-    case 'SWITCH_PROFILE':
-      if (typeof raw['profileId'] !== 'string') {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'ID profil wajib diisi.');
-      }
-      return { type: 'SWITCH_PROFILE', profileId: raw['profileId'] };
-    case 'ADD_DOMAIN_TO_GROUP':
-      if (typeof raw['groupId'] !== 'string' || typeof raw['domain'] !== 'string') {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'Parameter grup dan domain wajib diisi.');
-      }
-      return {
-        type: 'ADD_DOMAIN_TO_GROUP',
-        groupId: raw['groupId'],
-        domain: raw['domain'],
-      };
-    case 'REMOVE_DOMAIN_FROM_GROUP':
-      if (typeof raw['groupId'] !== 'string' || typeof raw['domain'] !== 'string') {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'Parameter grup dan domain wajib diisi.');
-      }
-      return {
-        type: 'REMOVE_DOMAIN_FROM_GROUP',
-        groupId: raw['groupId'],
-        domain: raw['domain'],
-      };
-    case 'RENAME_PROFILE':
-      if (typeof raw['profileId'] !== 'string' || typeof raw['label'] !== 'string') {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'ID profil dan label baru wajib diisi.');
-      }
-      return {
-        type: 'RENAME_PROFILE',
-        profileId: raw['profileId'],
-        label: raw['label'],
-      };
-    case 'DELETE_PROFILE':
-      if (typeof raw['profileId'] !== 'string') {
-        throw new SessionSwitcherError('INVALID_REQUEST', 'ID profil wajib diisi.');
-      }
-      return { type: 'DELETE_PROFILE', profileId: raw['profileId'] };
-    default:
-      throw new SessionSwitcherError('INVALID_REQUEST', `Aksi tidak dikenal: ${raw['type']}`);
-  }
-}
-
 async function handleRequest(raw: unknown): Promise<RuntimeResponse> {
   try {
     const request = parseRuntimeRequest(raw);
@@ -96,12 +24,19 @@ async function handleRequest(raw: unknown): Promise<RuntimeResponse> {
       case 'SAVE_SESSION':
         return {
           ok: true,
-          data: await orchestrator.saveSession(request.label, request.overwriteProfileId),
+          data: await orchestrator.saveSession(
+            request.label,
+            request.overwriteProfileId,
+            request.scope,
+          ),
         };
       case 'SWITCH_PROFILE':
-        return { ok: true, data: await orchestrator.switchProfile(request.profileId) };
+        return {
+          ok: true,
+          data: await orchestrator.switchProfile(request.profileId, request.scope),
+        };
       case 'CLEAN_SESSION':
-        return { ok: true, data: await orchestrator.cleanSession() };
+        return { ok: true, data: await orchestrator.cleanSession(request.scope) };
       case 'ADD_DOMAIN_TO_GROUP':
         return { ok: true, data: await orchestrator.addDomain(request.groupId, request.domain) };
       case 'REMOVE_DOMAIN_FROM_GROUP':

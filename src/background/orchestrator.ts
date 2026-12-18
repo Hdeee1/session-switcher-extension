@@ -1,4 +1,4 @@
-import { extractSiteContext } from '../core/domain.js';
+import { doesHostMatchDomain, extractSiteContext } from '../core/domain.js';
 import { SessionSwitcherError } from '../core/errors.js';
 import {
   addDomainToGroup,
@@ -15,6 +15,7 @@ import type {
   OriginStorageSnapshot,
   PopupState,
   SessionProfile,
+  SessionScope,
   SwitchResult,
 } from '../core/types.js';
 import type { BrowserTabInfo, CookieGateway, StorageRepository, TabGateway } from './ports.js';
@@ -105,6 +106,7 @@ export class SessionOrchestrator {
   public async saveSession(
     label: string,
     overwriteProfileId?: string,
+    scope: SessionScope = 'active-page',
   ): Promise<{ readonly profile: SessionProfile; readonly state: PopupState }> {
     const activeTab = await this.requireActiveTab();
     const site = extractSiteContext(activeTab.url);
@@ -114,11 +116,19 @@ export class SessionOrchestrator {
     data = ensured.data;
     const group = ensured.group;
 
-    const cookies = await this.cookies.getAllForDomains(group.domains, activeTab.cookieStoreId);
+    const targetDomains = scope === 'group' ? group.domains : [site.rootDomain];
+    const cookies = await this.cookies.getAllForDomains(targetDomains, activeTab.cookieStoreId);
 
-    // Capture storage from all matching open tabs in the group; active tab wins if same origin.
-    const matchingTabs = await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId);
-    const orderedTabs = [...matchingTabs.filter((tab) => tab.id !== activeTab.id), activeTab];
+    // By default, capture only the active tab; in group mode capture all matching open tabs with active tab winning.
+    const orderedTabs =
+      scope === 'group'
+        ? [
+            ...(await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId)).filter(
+              (tab) => tab.id !== activeTab.id,
+            ),
+            activeTab,
+          ]
+        : [activeTab];
 
     const storageByOrigin: Record<string, OriginStorageSnapshot> = {};
     for (const tab of orderedTabs) {
@@ -147,7 +157,10 @@ export class SessionOrchestrator {
     return { profile: saved.profile, state };
   }
 
-  public async switchProfile(profileId: string): Promise<{
+  public async switchProfile(
+    profileId: string,
+    scope: SessionScope = 'active-page',
+  ): Promise<{
     readonly result: SwitchResult;
     readonly state: PopupState;
   }> {
@@ -164,32 +177,56 @@ export class SessionOrchestrator {
       throw new SessionSwitcherError('GROUP_NOT_FOUND', 'Grup domain profil tidak ditemukan.');
     }
 
-    const currentCookies = await this.cookies.getAllForDomains(
-      group.domains,
-      activeTab.cookieStoreId,
-    );
-    await this.cookies.removeCookies(currentCookies, activeTab.cookieStoreId);
-
-    const setSummary = await this.cookies.setCookies(profile.cookies, activeTab.cookieStoreId);
-
-    const matchingTabs = await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId);
+    let setSummary: { readonly restored: number; readonly failed: number };
     let reloadedTabs = 0;
 
-    await Promise.all(
-      matchingTabs.map(async (tab) => {
-        const origin = extractOriginSafely(tab.url);
-        const snapshot = origin ? profile.storageByOrigin[origin] : undefined;
-        if (snapshot) {
-          await this.tabs.restoreTabStorage(tab.id, snapshot);
-        } else {
-          await this.tabs.clearTabStorage(tab.id);
-        }
-        const reloaded = await this.tabs.reloadTab(tab.id);
-        if (reloaded) {
-          reloadedTabs += 1;
-        }
-      }),
-    );
+    if (scope === 'active-page') {
+      const site = extractSiteContext(activeTab.url);
+      const currentCookies = await this.cookies.getAllForDomains(
+        [site.rootDomain],
+        activeTab.cookieStoreId,
+      );
+      await this.cookies.removeCookies(currentCookies, activeTab.cookieStoreId);
+
+      const scopedCookies = profile.cookies.filter((cookie) =>
+        doesHostMatchDomain(cookie.domain, site.rootDomain),
+      );
+      setSummary = await this.cookies.setCookies(scopedCookies, activeTab.cookieStoreId);
+
+      const snapshot = profile.storageByOrigin[site.origin];
+      if (snapshot) {
+        await this.tabs.restoreTabStorage(activeTab.id, snapshot);
+      } else {
+        await this.tabs.clearTabStorage(activeTab.id);
+      }
+      const reloaded = await this.tabs.reloadTab(activeTab.id);
+      reloadedTabs = reloaded ? 1 : 0;
+    } else {
+      const currentCookies = await this.cookies.getAllForDomains(
+        group.domains,
+        activeTab.cookieStoreId,
+      );
+      await this.cookies.removeCookies(currentCookies, activeTab.cookieStoreId);
+
+      setSummary = await this.cookies.setCookies(profile.cookies, activeTab.cookieStoreId);
+
+      const matchingTabs = await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId);
+      await Promise.all(
+        matchingTabs.map(async (tab) => {
+          const origin = extractOriginSafely(tab.url);
+          const snapshot = origin ? profile.storageByOrigin[origin] : undefined;
+          if (snapshot) {
+            await this.tabs.restoreTabStorage(tab.id, snapshot);
+          } else {
+            await this.tabs.clearTabStorage(tab.id);
+          }
+          const reloaded = await this.tabs.reloadTab(tab.id);
+          if (reloaded) {
+            reloadedTabs += 1;
+          }
+        }),
+      );
+    }
 
     const updatedData = setActiveProfile(data, group.id, profile.id);
     await this.storage.save(updatedData);
@@ -201,12 +238,13 @@ export class SessionOrchestrator {
         restoredCookies: setSummary.restored,
         failedCookies: setSummary.failed,
         reloadedTabs,
+        scope,
       },
       state,
     };
   }
 
-  public async cleanSession(): Promise<{
+  public async cleanSession(scope: SessionScope = 'active-page'): Promise<{
     readonly result: CleanResult;
     readonly state: PopupState;
   }> {
@@ -218,8 +256,9 @@ export class SessionOrchestrator {
     data = ensured.data;
     const group = ensured.group;
 
+    const targetDomains = scope === 'group' ? group.domains : [site.rootDomain];
     const currentCookies = await this.cookies.getAllForDomains(
-      group.domains,
+      targetDomains,
       activeTab.cookieStoreId,
     );
     const removedCookies = await this.cookies.removeCookies(
@@ -227,10 +266,14 @@ export class SessionOrchestrator {
       activeTab.cookieStoreId,
     );
 
-    const matchingTabs = await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId);
+    const tabsToClear =
+      scope === 'group'
+        ? await this.tabs.findMatchingTabs(group.domains, activeTab.cookieStoreId)
+        : [activeTab];
+
     let clearedTabs = 0;
     await Promise.all(
-      matchingTabs.map(async (tab) => {
+      tabsToClear.map(async (tab) => {
         const cleared = await this.tabs.clearTabStorage(tab.id);
         if (cleared) {
           clearedTabs += 1;
@@ -248,6 +291,7 @@ export class SessionOrchestrator {
       result: {
         removedCookies,
         clearedTabs,
+        scope,
       },
       state,
     };

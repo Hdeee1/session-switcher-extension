@@ -77,18 +77,22 @@ export type PopupState =
       readonly profiles: readonly ProfileSummary[];
     };
 
+export type SessionScope = 'active-page' | 'group';
+
 export type RuntimeRequest =
   | { readonly type: 'GET_POPUP_STATE' }
   | {
       readonly type: 'SAVE_SESSION';
       readonly label: string;
       readonly overwriteProfileId?: string;
+      readonly scope?: SessionScope;
     }
   | {
       readonly type: 'SWITCH_PROFILE';
       readonly profileId: string;
+      readonly scope?: SessionScope;
     }
-  | { readonly type: 'CLEAN_SESSION' }
+  | { readonly type: 'CLEAN_SESSION'; readonly scope?: SessionScope }
   | {
       readonly type: 'ADD_DOMAIN_TO_GROUP';
       readonly groupId: string;
@@ -114,11 +118,13 @@ export interface SwitchResult {
   readonly restoredCookies: number;
   readonly failedCookies: number;
   readonly reloadedTabs: number;
+  readonly scope: SessionScope;
 }
 
 export interface CleanResult {
   readonly removedCookies: number;
   readonly clearedTabs: number;
+  readonly scope: SessionScope;
 }
 
 export type RuntimeResponse<T = unknown> =
