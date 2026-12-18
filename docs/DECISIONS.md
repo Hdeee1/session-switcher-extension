@@ -15,3 +15,11 @@ Context: Chromium `chrome.cookies.set` rejects host-only cookies if `domain` is 
 Decision: Persist `hostOnly`, `session`, and optional `partitionKey` on every `StoredCookie`; merge `storageByOrigin` per origin on profile overwrite; clear and inject storage across all open tabs matching the domain group during switch/clean operations; enforce single-group ownership per root domain.
 
 Consequences: Reliable cookie restoration without `chrome.cookies.set` errors and consistent multi-tab, multi-subdomain session state.
+
+## 2026-12-18 Active-Page Default Session Scope
+
+Context: Switching an account on a page such as `music.youtube.com` previously replaced cookies across all domains in the group (e.g. `google.com`) and reloaded every matching open tab, disrupting unrelated open pages.
+
+Decision: Default `SAVE_SESSION`, `SWITCH_PROFILE`, and `CLEAN_SESSION` to `scope: "active-page"` so only the active page's root-domain cookies are replaced and only the active tab has its storage updated and reloaded. Retain explicit opt-in `scope: "group"` in the Group drawer for multi-domain SSO workflows.
+
+Consequences: Switching accounts no longer disrupts other open tabs or unrelated domains in a group; Chromium's shared cookie jar still applies to domain-wide cookies on future manual reloads of sibling tabs on the same cookie domain.
